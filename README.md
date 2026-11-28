@@ -111,7 +111,7 @@ matchedUsers, err := queries.Many(ctx, byIDs, []int64{42, 73})
 
 Reuse `byIDs` with different slice lengths. The query generates one placeholder per value and passes the values as bound arguments. A nil or empty slice matches no rows.
 
-Use `users.Query(sql, bind)` to reuse the ORM's scan mapping with handwritten SQL that returns every tagged column in struct order. Use `typesql.NewQuery` with your own scan mapping for other projections, joins, or aggregates.
+Use `users.Query(sql, bind)` to reuse the ORM's scan mapping with handwritten SQL that returns every tagged column in struct order. Use `typesql.NewQuery` for handwritten SQL with custom projections, joins, or aggregates.
 
 ### Use generated column handles
 
@@ -124,3 +124,76 @@ byEmail := users.Email.Equal()
 ```
 
 Run these with `queries.Many` or `queries.One`. Each handle uses the Go type of its model field, including pointer types for nullable fields. For handwritten models, use `orm.Must(table.Column(func(u *User) *int64 { return &u.ID }))` to create the same kind of handle.
+
+### Join tables and map results
+
+Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and the `orm.Fields` and `orm.Where` options. Qualify each column with its table alias using `At`. The aliases also let you join a table to itself.
+
+```go
+type UserOrder struct {
+    Email   string
+    OrderID *int64
+}
+
+type OrderFilter struct {
+    UserIDs []int64
+}
+
+users, orders := NewUserColumns(), NewOrderColumns()
+u, o := users.ID.Table().As("u"), orders.ID.Table().As("o")
+userID := users.ID.At(u)
+
+userOrders := orm.Must(orm.Select(
+    orm.From(u, orm.LeftJoin(o, orm.OnEqual(userID, orders.UserID.At(o)))),
+    orm.Fields[OrderFilter](
+        orm.Field(users.Email.At(u), func(row *UserOrder) *string { return &row.Email }),
+        orm.Field(orm.Nullable(orders.ID.At(o)), func(row *UserOrder) **int64 { return &row.OrderID }),
+    ),
+    orm.Where[UserOrder](
+        orm.In(userID, func(filter OrderFilter) []int64 { return filter.UserIDs }),
+    ),
+))
+
+rows, err := queries.Many(ctx, userOrders, OrderFilter{UserIDs: []int64{42, 73}})
+```
+
+`Fields` controls the column order and scan destinations. `Nullable` maps a non-nullable column from the right side of a left join to a pointer field, which is nil when there is no match. An already nullable column can map directly to a pointer field. `OnEqual` takes columns with the same Go value type. Use `Nullable` on the non-nullable reference to compare it with a nullable foreign key.
+
+`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. For an unfiltered query, omit `Where` and use `orm.Fields[struct{}]`. For a single-table projection, pass the aliased table to `orm.From` by itself.
+
+## Test queries without a database server
+
+Import `github.com/robryanx/go-typesql/typesqltest` in your tests. Pass its `*sql.DB` to the same client you use in production for handwritten SQL and ORM queries. `ExpectQuery` and `ExpectExec` each expect one call in registration order. Testify checks for unmet expectations at test cleanup.
+
+```go
+func TestUserByID(t *testing.T) {
+    mock := typesqltest.New(t)
+    mock.ExpectQuery("SELECT id, email FROM users WHERE id = ?", 42).
+        ReturnsRows([]string{"id", "email"}, []any{42, "a@example.org"})
+
+    queries := typesql.New(mock.DB())
+    user, err := queries.One(t.Context(), userByID, int64(42))
+    if err != nil {
+        t.Fatal(err)
+    }
+    if user.Email != "a@example.org" {
+        t.Fatalf("unexpected email %q", user.Email)
+    }
+}
+```
+
+Use `ExpectExec` with `ReturnsResult` for commands. Both expectation types support `ReturnsError`. SQL is matched literally, including whitespace.
+
+Use `OnQuery` or `OnExec` with `github.com/stretchr/testify/mock` when you want argument matchers, repeat counts, or explicit call ordering.
+
+```go
+read := database.OnQuery("SELECT id, email FROM users WHERE id = ?",
+    mock.MatchedBy(func(id int64) bool { return id > 0 }),
+).ReturnsRows([]string{"id", "email"}, []any{42, "a@example.org"}).Once()
+
+update := database.OnExec("UPDATE users SET email = ? WHERE id = ?", mock.Anything, int64(42)).
+    ReturnsResult(0, 1).Once()
+mock.InOrder(read, update)
+```
+
+Testify matches `OnQuery` and `OnExec` arguments after `database/sql` conversion. For example, integers usually arrive as `int64` and named arguments arrive as `sql.NamedArg` values. The `ExpectQuery` and `ExpectExec` helpers convert expected values for you.

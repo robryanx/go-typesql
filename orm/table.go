@@ -14,8 +14,14 @@ import (
 // Construct it with NewTable.
 type Table[R any] struct {
 	selectSQL string
-	dialect   typesql.Dialect
+	name      tableName
 	columns   []column
+}
+
+type tableName struct {
+	qualified string
+	dialect   typesql.Dialect
+	model     reflect.Type
 }
 
 type column struct {
@@ -34,23 +40,17 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 	if len(name) < 1 || len(name) > 2 {
 		return nil, fmt.Errorf("orm: expected a table name or schema and table name")
 	}
-	quote := `"`
 	switch dialect {
-	case typesql.SQLite, typesql.PostgreSQL:
-	case typesql.MySQL:
-		quote = "`"
+	case typesql.SQLite, typesql.PostgreSQL, typesql.MySQL:
 	default:
 		return nil, fmt.Errorf("orm: unsupported dialect %q", dialect)
 	}
-	quoteIdentifier := func(identifier string) string {
-		return quote + strings.ReplaceAll(identifier, quote, quote+quote) + quote
-	}
 	qualified := make([]string, len(name))
 	for i, part := range name {
-		if part == "" || strings.ContainsRune(part, 0) {
+		if !validIdentifier(part) {
 			return nil, fmt.Errorf("orm: invalid table identifier %q", part)
 		}
-		qualified[i] = quoteIdentifier(part)
+		qualified[i] = quoteIdentifier(dialect, part)
 	}
 
 	var columns []column
@@ -62,14 +62,14 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 		if !ok {
 			continue
 		}
-		if !field.IsExported() || name == "" || strings.ContainsRune(name, 0) {
+		if !field.IsExported() || !validIdentifier(name) {
 			return nil, fmt.Errorf("orm: invalid column mapping for %s.%s", row, field.Name)
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("orm: duplicate column %q in %s", name, row)
 		}
 		seen[name] = true
-		quoted := quoteIdentifier(name)
+		quoted := quoteIdentifier(dialect, name)
 		columns = append(columns, column{index: i, quoted: quoted})
 		names = append(names, quoted)
 	}
@@ -77,11 +77,24 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 		return nil, fmt.Errorf("orm: model %s has no db-tagged fields", row)
 	}
 
+	qualifiedName := strings.Join(qualified, ".")
 	return &Table[R]{
-		selectSQL: "SELECT " + strings.Join(names, ", ") + " FROM " + strings.Join(qualified, "."),
-		dialect:   dialect,
+		selectSQL: "SELECT " + strings.Join(names, ", ") + " FROM " + qualifiedName,
+		name:      tableName{qualified: qualifiedName, dialect: dialect, model: row},
 		columns:   columns,
 	}, nil
+}
+
+func validIdentifier(identifier string) bool {
+	return identifier != "" && !strings.ContainsRune(identifier, 0)
+}
+
+func quoteIdentifier(dialect typesql.Dialect, identifier string) string {
+	quote := `"`
+	if dialect == typesql.MySQL {
+		quote = "`"
+	}
+	return quote + strings.ReplaceAll(identifier, quote, quote+quote) + quote
 }
 
 // All builds a query that selects every row in the table.
@@ -110,8 +123,8 @@ func (t *Table[R]) WhereIn[V any](field func(*R) *V) (typesql.Query[[]V, R], err
 	return col.In(), nil
 }
 
-func (t *Table[R]) placeholder(position int) string {
-	if t.dialect == typesql.PostgreSQL {
+func placeholder(dialect typesql.Dialect, position int) string {
+	if dialect == typesql.PostgreSQL {
 		return "$" + strconv.Itoa(position)
 	}
 	return "?"
