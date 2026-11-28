@@ -15,12 +15,13 @@ type FieldMapping[R any] struct {
 
 // Field maps a selected column to a field of the same Go type in the result.
 // destination must return a writable field pointer in the supplied row.
-func Field[R, V any](column ColumnRef[V], destination func(*R) *V) FieldMapping[R] {
+func Field[R, V any](column ColumnExpression[V], destination func(*R) *V) FieldMapping[R] {
+	ref := columnReference(column)
 	if destination == nil {
-		return FieldMapping[R]{column: column.ref}
+		return FieldMapping[R]{column: ref}
 	}
 	return FieldMapping[R]{
-		column:      column.ref,
+		column:      ref,
 		destination: func(row *R) any { return destination(row) },
 	}
 }
@@ -32,12 +33,13 @@ type Predicate[P any] struct {
 }
 
 // Equal compares a column with a bound value drawn from the query parameters.
-func Equal[P, V any](column ColumnRef[V], value func(P) V) Predicate[P] {
+func Equal[P, V any](column ColumnExpression[V], value func(P) V) Predicate[P] {
+	ref := columnReference(column)
 	if value == nil {
-		return Predicate[P]{column: column.ref}
+		return Predicate[P]{column: ref}
 	}
 	return Predicate[P]{
-		column: column.ref,
+		column: ref,
 		bind: func(dialect typesql.Dialect, name string, params P, args []any) (string, []any) {
 			return name + " = " + placeholder(dialect, len(args)+1), append(args, value(params))
 		},
@@ -46,12 +48,13 @@ func Equal[P, V any](column ColumnRef[V], value func(P) V) Predicate[P] {
 
 // In matches a column against bound values drawn from the query parameters.
 // A nil or empty slice matches no rows.
-func In[P, V any](column ColumnRef[V], values func(P) []V) Predicate[P] {
+func In[P, V any](column ColumnExpression[V], values func(P) []V) Predicate[P] {
+	ref := columnReference(column)
 	if values == nil {
-		return Predicate[P]{column: column.ref}
+		return Predicate[P]{column: ref}
 	}
 	return Predicate[P]{
-		column: column.ref,
+		column: ref,
 		bind: func(dialect typesql.Dialect, name string, params P, args []any) (string, []any) {
 			return bindIn(dialect, name, args, values(params))
 		},
@@ -80,9 +83,9 @@ func Where[R, P any](predicates ...Predicate[P]) SelectOption[P, R] {
 	}
 }
 
-// Select builds a reusable typed query from aliased relations. Supply at least
-// one field via Fields. Field and parameter mappings may run concurrently
-// when multiple goroutines execute the query.
+// Select builds a reusable typed query. Include each table at most once and
+// supply at least one field via Fields. Field and parameter mappings may run
+// concurrently when multiple goroutines execute the query.
 func Select[P, R any](from FromClause, options ...SelectOption[P, R]) (typesql.Query[P, R], error) {
 	var zero typesql.Query[P, R]
 	var config selectOptions[P, R]

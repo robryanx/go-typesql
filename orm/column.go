@@ -19,6 +19,38 @@ func (c Column[R, V]) Table() *Table[R] {
 	return c.table
 }
 
+// ColumnExpression is a typed SELECT column obtained from Column or Nullable.
+type ColumnExpression[V any] interface {
+	selectColumn() typedColumn[V]
+}
+
+type typedColumn[V any] struct{ ref columnRef }
+
+type columnRef struct {
+	table  tableName
+	quoted string
+}
+
+func (c Column[R, V]) selectColumn() typedColumn[V] {
+	return typedColumn[V]{ref: columnRef{table: c.table.selectTable(), quoted: c.quoted}}
+}
+
+func (c typedColumn[V]) selectColumn() typedColumn[V] { return c }
+
+func columnReference[V any](column ColumnExpression[V]) columnRef {
+	if column == nil {
+		return columnRef{}
+	}
+	return column.selectColumn().ref
+}
+
+// Nullable gives a column a pointer value type without changing its SQL.
+// Use it to scan a non-nullable column from the right side of a LEFT JOIN or
+// to compare a non-nullable column with a nullable column in OnEqual.
+func Nullable[V any](column ColumnExpression[V]) ColumnExpression[*V] {
+	return typedColumn[*V]{ref: columnReference(column)}
+}
+
 // Equal builds a query that compares the column with a single value.
 func (c Column[R, V]) Equal() typesql.Query[V, R] {
 	statement := c.table.selectSQL + " WHERE " + c.quoted + " = " + placeholder(c.table.name.dialect, 1)

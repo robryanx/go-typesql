@@ -127,7 +127,7 @@ Run these with `queries.Many` or `queries.One`. Each handle uses the Go type of 
 
 ### Join tables and map results
 
-Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and the `orm.Fields` and `orm.Where` options. Qualify each column with its table alias using `At`. The aliases also let you join a table to itself.
+Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and the `orm.Fields` and `orm.Where` options. Pass column handles directly. The ORM qualifies them with their table names. Include each table once per query. For a self-join, write the SQL with `typesql.NewQuery`.
 
 ```go
 type UserOrder struct {
@@ -140,17 +140,17 @@ type OrderFilter struct {
 }
 
 users, orders := NewUserColumns(), NewOrderColumns()
-u, o := users.ID.Table().As("u"), orders.ID.Table().As("o")
-userID := users.ID.At(u)
 
 userOrders := orm.Must(orm.Select(
-    orm.From(u, orm.LeftJoin(o, orm.OnEqual(userID, orders.UserID.At(o)))),
+    orm.From(users.ID.Table(),
+        orm.LeftJoin(orders.ID.Table(), orm.OnEqual(users.ID, orders.UserID)),
+    ),
     orm.Fields[OrderFilter](
-        orm.Field(users.Email.At(u), func(row *UserOrder) *string { return &row.Email }),
-        orm.Field(orm.Nullable(orders.ID.At(o)), func(row *UserOrder) **int64 { return &row.OrderID }),
+        orm.Field(users.Email, func(row *UserOrder) *string { return &row.Email }),
+        orm.Field(orm.Nullable(orders.ID), func(row *UserOrder) **int64 { return &row.OrderID }),
     ),
     orm.Where[UserOrder](
-        orm.In(userID, func(filter OrderFilter) []int64 { return filter.UserIDs }),
+        orm.In(users.ID, func(filter OrderFilter) []int64 { return filter.UserIDs }),
     ),
 ))
 
@@ -159,11 +159,13 @@ rows, err := queries.Many(ctx, userOrders, OrderFilter{UserIDs: []int64{42, 73}}
 
 `Fields` controls the column order and scan destinations. `Nullable` maps a non-nullable column from the right side of a left join to a pointer field, which is nil when there is no match. An already nullable column can map directly to a pointer field. `OnEqual` takes columns with the same Go value type. Use `Nullable` on the non-nullable reference to compare it with a nullable foreign key.
 
-`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. For an unfiltered query, omit `Where` and use `orm.Fields[struct{}]`. For a single-table projection, pass the aliased table to `orm.From` by itself.
+`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. For an unfiltered query, omit `Where` and use `orm.Fields[struct{}]`. For a single-table projection, pass the table to `orm.From` by itself.
 
 ## Test queries without a database server
 
 Import `github.com/robryanx/go-typesql/typesqltest` in your tests. Pass its `*sql.DB` to the same client you use in production for handwritten SQL and ORM queries. `ExpectQuery` and `ExpectExec` each expect one call in registration order. Testify checks for unmet expectations at test cleanup.
+
+This example uses `github.com/stretchr/testify/require` and `github.com/stretchr/testify/assert` to check the result.
 
 ```go
 func TestUserByID(t *testing.T) {
@@ -173,16 +175,27 @@ func TestUserByID(t *testing.T) {
 
     queries := typesql.New(mock.DB())
     user, err := queries.One(t.Context(), userByID, int64(42))
-    if err != nil {
-        t.Fatal(err)
-    }
-    if user.Email != "a@example.org" {
-        t.Fatalf("unexpected email %q", user.Email)
-    }
+    require.NoError(t, err)
+    assert.Equal(t, "a@example.org", user.Email)
 }
 ```
 
 Use `ExpectExec` with `ReturnsResult` for commands. Both expectation types support `ReturnsError`. SQL is matched literally, including whitespace.
+
+Use `ExpectTypedQuery` when a test already has the typed query, including queries from `WhereEqual`, `WhereIn`, and `orm.Select`. For example, the `byIDs` query from above can be tested through the normal client.
+
+```go
+database := typesqltest.New(t)
+ids := []int64{42, 73}
+database.ExpectTypedQuery(byIDs, ids).
+    ReturnsRows([]string{"id", "email"}, []any{42, "a@example.org"})
+
+users, err := typesql.New(database.DB()).Many(t.Context(), byIDs, ids)
+require.NoError(t, err)
+assert.Equal(t, []User{{ID: 42, Email: "a@example.org"}}, users)
+```
+
+`ExpectTypedQuery` generates the expected SQL and arguments from the query at setup time. Use literal SQL with `ExpectQuery` when the test needs to verify the generated SQL itself.
 
 Use `OnQuery` or `OnExec` with `github.com/stretchr/testify/mock` when you want argument matchers, repeat counts, or explicit call ordering.
 

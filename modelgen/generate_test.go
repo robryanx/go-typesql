@@ -10,6 +10,8 @@ import (
 
 	"github.com/robryanx/go-typesql"
 	"github.com/robryanx/go-typesql/modelgen"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGenerateColumnHandles(t *testing.T) {
@@ -21,18 +23,12 @@ func TestGenerateColumnHandles(t *testing.T) {
 		Tables:  []modelgen.Table{{Name: "events", Struct: "Event", Schema: "audit"}},
 	}
 	legacy, err := modelgen.Generate(t.Context(), db, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(legacy), "EventColumns") {
-		t.Fatal("generated handles without opting in")
-	}
+	require.NoError(t, err)
+	assert.NotContains(t, string(legacy), "EventColumns")
 
 	options.ColumnHandles = true
 	source, err := modelgen.Generate(t.Context(), db, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	formatted := strings.Join(strings.Fields(string(source)), " ")
 	for _, fragment := range []string{
 		"type Event struct { ID int64 `db:\"id\"` OccurredAt *time.Time",
@@ -41,9 +37,7 @@ func TestGenerateColumnHandles(t *testing.T) {
 		`orm.NewTable[Event](typesql.Dialect("postgresql"), "audit", "events")`,
 		`func(row *Event) **time.Time { return &row.OccurredAt }`,
 	} {
-		if !strings.Contains(formatted, fragment) {
-			t.Errorf("generated source is missing %q\n%s", fragment, source)
-		}
+		assert.Contains(t, formatted, fragment)
 	}
 }
 

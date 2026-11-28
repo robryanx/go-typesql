@@ -58,6 +58,19 @@ func (m *Mock) ExpectQuery(statement string, args ...any) QueryExpectation {
 	return QueryExpectation{mock: m, call: m.expect("Query", statement, args)}
 }
 
+// ExpectTypedQuery binds a typed query at setup time and registers its SQL
+// and arguments with ExpectQuery. It works with handwritten and ORM queries.
+func (m *Mock) ExpectTypedQuery[P any](query interface {
+	Bind(P) (string, []any, error)
+}, params P) QueryExpectation {
+	m.t.Helper()
+	statement, args, err := query.Bind(params)
+	if err != nil {
+		m.t.Fatalf("typesqltest: binding expected query: %v", err)
+	}
+	return m.ExpectQuery(statement, args...)
+}
+
 // OnQuery registers a Testify expectation for a literal SQL statement. Match
 // positional arguments as driver values and named arguments as sql.NamedArg.
 // Use the call returned by ReturnsRows or ReturnsError to configure counts and order.

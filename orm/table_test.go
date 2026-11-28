@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"reflect"
 	"testing"
 
 	"github.com/robryanx/go-typesql"
 	"github.com/robryanx/go-typesql/orm"
+	"github.com/robryanx/go-typesql/typesqltest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var errQueryCaptured = errors.New("query captured")
@@ -17,6 +19,26 @@ type queryRecorder struct {
 	typesql.DBTX
 	statement string
 	args      []any
+}
+
+func TestExpectTypedQueryWithORM(t *testing.T) {
+	users, err := orm.NewTable[user](typesql.PostgreSQL, "users")
+	require.NoError(t, err)
+	byIDs, err := users.WhereIn(func(u *user) *int64 { return &u.ID })
+	require.NoError(t, err)
+
+	database := typesqltest.New(t)
+	ids := []int64{42, 73}
+	database.ExpectTypedQuery(byIDs, ids).ReturnsRows([]string{"id"}, []any{42}, []any{73})
+	database.ExpectTypedQuery(byIDs, nil).ReturnsRows([]string{"id"})
+	queries := typesql.New(database.DB())
+
+	rows, err := queries.Many(t.Context(), byIDs, ids)
+	require.NoError(t, err)
+	assert.Equal(t, []user{{ID: 42}, {ID: 73}}, rows)
+	rows, err = queries.Many(t.Context(), byIDs, nil)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
 }
 
 func (db *queryRecorder) QueryContext(_ context.Context, statement string, args ...any) (*sql.Rows, error) {
@@ -43,9 +65,7 @@ func TestWhereIn(t *testing.T) {
 	} {
 		t.Run(string(dialect.name), func(t *testing.T) {
 			users, err := orm.NewTable[user](dialect.name, "users")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			byIDs := orm.Must(users.WhereIn(func(u *user) *int64 { return &u.ID }))
 			db := new(queryRecorder)
 			queries := typesql.New(db)
@@ -60,12 +80,10 @@ func TestWhereIn(t *testing.T) {
 				{[]int64{17}, prefix + dialect.single + ")", []any{int64(17)}},
 				{[]int64{}, dialect.selectSQL + " WHERE 1 = 0", nil},
 			} {
-				if _, err := queries.Many(t.Context(), byIDs, tc.values); !errors.Is(err, errQueryCaptured) {
-					t.Fatalf("Many with %v returned %v", tc.values, err)
-				}
-				if db.statement != tc.sql || !reflect.DeepEqual(db.args, tc.args) {
-					t.Errorf("Many with %v sent (%q, %v), want (%q, %v)", tc.values, db.statement, db.args, tc.sql, tc.args)
-				}
+				_, err := queries.Many(t.Context(), byIDs, tc.values)
+				require.ErrorIs(t, err, errQueryCaptured, "values %#v", tc.values)
+				assert.Equal(t, tc.sql, db.statement, "values %#v", tc.values)
+				assert.Equal(t, tc.args, db.args, "values %#v", tc.values)
 			}
 		})
 	}
@@ -73,20 +91,12 @@ func TestWhereIn(t *testing.T) {
 
 func TestWhereInRejectsInvalidField(t *testing.T) {
 	users, err := orm.NewTable[user](typesql.SQLite, "users")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := users.WhereIn(func(u *user) *int64 { return &u.Untagged }); err == nil {
-		t.Error("WhereIn accepted an untagged field")
-	}
+	require.NoError(t, err)
+	_, err = users.WhereIn(func(u *user) *int64 { return &u.Untagged })
+	assert.Error(t, err, "WhereIn accepted an untagged field")
 }
 
 func TestMustPanicsWithOriginalError(t *testing.T) {
 	want := errors.New("invalid definition")
-	defer func() {
-		if got := recover(); got != want {
-			t.Errorf("Must panicked with %v, want %v", got, want)
-		}
-	}()
-	orm.Must(0, want)
+	assert.PanicsWithValue(t, want, func() { orm.Must(0, want) })
 }

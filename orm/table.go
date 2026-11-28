@@ -24,6 +24,38 @@ type tableName struct {
 	model     reflect.Type
 }
 
+// TableSource is a table created with NewTable or obtained from a column handle.
+type TableSource interface {
+	selectTable() tableName
+}
+
+func (t *Table[R]) selectTable() tableName {
+	if t == nil {
+		return tableName{}
+	}
+	return t.name
+}
+
+func sourceTable(source TableSource) tableName {
+	if source == nil {
+		return tableName{}
+	}
+	return source.selectTable()
+}
+
+func (name tableName) key() string {
+	if name.dialect == typesql.SQLite {
+		// SQLite folds ASCII identifier case, including quoted names.
+		return strings.Map(func(r rune) rune {
+			if 'A' <= r && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, name.qualified)
+	}
+	return name.qualified
+}
+
 type column struct {
 	index  int
 	quoted string

@@ -7,7 +7,9 @@ import (
 
 	"github.com/robryanx/go-typesql"
 	"github.com/robryanx/go-typesql/typesqltest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMockWithTypesql(t *testing.T) {
@@ -17,17 +19,13 @@ func TestMockWithTypesql(t *testing.T) {
 	const insert = "INSERT INTO users (email) VALUES (?)"
 	mock.ExpectExec(insert, "a@example.org").ReturnsResult(7, 1)
 	result, err := queries.Exec(t.Context(), typesql.NewCommand(insert, func(email string) []any { return []any{email} }), "a@example.org")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	id, err := result.LastInsertId()
-	if id != 7 || err != nil {
-		t.Fatalf("LastInsertId returned %d, %v", id, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), id)
 	count, err := result.RowsAffected()
-	if count != 1 || err != nil {
-		t.Fatalf("RowsAffected returned %d, %v", count, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count)
 
 	const selectEmail = "SELECT email FROM users WHERE id = :id"
 	byID := typesql.NewQuery(selectEmail,
@@ -36,15 +34,13 @@ func TestMockWithTypesql(t *testing.T) {
 	)
 	mock.ExpectQuery(selectEmail, sql.Named("id", 7)).ReturnsRows([]string{"email"}, []any{"a@example.org"})
 	email, err := queries.One(t.Context(), byID, int64(7))
-	if email != "a@example.org" || err != nil {
-		t.Fatalf("One returned %q, %v", email, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "a@example.org", email)
 
 	want := errors.New("connection lost")
-	mock.ExpectQuery(selectEmail, sql.Named("id", 9)).ReturnsError(want)
-	if _, err := queries.One(t.Context(), byID, int64(9)); !errors.Is(err, want) {
-		t.Fatalf("One returned %v, want %v", err, want)
-	}
+	mock.ExpectTypedQuery(byID, 9).ReturnsError(want)
+	_, err = queries.One(t.Context(), byID, int64(9))
+	assert.ErrorIs(t, err, want)
 }
 
 func TestMockWithTestify(t *testing.T) {
@@ -55,13 +51,11 @@ func TestMockWithTestify(t *testing.T) {
 	database.OnQuery(selectEmail, mock.MatchedBy(func(id int64) bool { return id > 0 })).
 		ReturnsRows([]string{"email"}, []any{"a@example.org"}).Twice()
 	for _, id := range []int64{1, 2} {
-		if _, err := database.DB().ExecContext(t.Context(), insert, "a@example.org"); err != nil {
-			t.Fatal(err)
-		}
+		_, err := database.DB().ExecContext(t.Context(), insert, "a@example.org")
+		require.NoError(t, err)
 		var email string
-		err := database.DB().QueryRowContext(t.Context(), selectEmail, id).Scan(&email)
-		if email != "a@example.org" || err != nil {
-			t.Fatalf("Scan returned %q, %v", email, err)
-		}
+		err = database.DB().QueryRowContext(t.Context(), selectEmail, id).Scan(&email)
+		require.NoError(t, err, "id %d", id)
+		assert.Equal(t, "a@example.org", email, "id %d", id)
 	}
 }

@@ -67,13 +67,17 @@ func (q Query[P, R]) validate() error {
 	return nil
 }
 
-func (q Query[P, R]) bindSQL(params P) (string, []any, error) {
+// Bind returns the SQL statement and arguments that execution uses for params.
+func (q Query[P, R]) Bind(params P) (string, []any, error) {
 	if q.build != nil {
 		statement, args := q.build(params)
 		if statement == "" {
 			return "", nil, errMissingStatement
 		}
 		return statement, args, nil
+	}
+	if q.command.statement == "" {
+		return "", nil, errMissingStatement
 	}
 	return q.command.statement, q.command.arguments(params), nil
 }
@@ -107,7 +111,7 @@ func (c *Client) One[P, R any](ctx context.Context, query Query[P, R], params P)
 		return result, err
 	}
 	destinations := query.destinations(&result)
-	statement, args, err := query.bindSQL(params)
+	statement, args, err := query.Bind(params)
 	if err == nil {
 		err = c.db.QueryRowContext(ctx, statement, args...).Scan(destinations...)
 	}
@@ -124,7 +128,7 @@ func (c *Client) Many[P, R any](ctx context.Context, query Query[P, R], params P
 	if err := query.validate(); err != nil {
 		return nil, err
 	}
-	statement, args, err := query.bindSQL(params)
+	statement, args, err := query.Bind(params)
 	if err != nil {
 		return nil, err
 	}
