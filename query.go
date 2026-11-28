@@ -1,0 +1,132 @@
+// Package typesql runs typed, handwritten SQL queries through database/sql.
+package typesql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+var errMissingStatement = errors.New("typesql: no SQL statement")
+
+// DBTX is the part of database/sql used by Client. *sql.DB, *sql.Tx, and
+// *sql.Conn implement it.
+type DBTX interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// Client runs queries and commands against a database, transaction, or connection.
+type Client struct {
+	db DBTX
+}
+
+// New wraps db. The caller manages its lifetime.
+func New(db DBTX) *Client {
+	return &Client{db: db}
+}
+
+// With returns a client that uses db, typically a transaction.
+func (*Client) With(db DBTX) *Client {
+	return New(db)
+}
+
+// Query is a statement that binds parameters of type P and returns rows of type R.
+// Construct it with NewQuery.
+type Query[P, R any] struct {
+	command      Command[P]
+	destinations func(*R) []any
+}
+
+// NewQuery defines a native SQL statement, its parameters, and its scan destinations.
+// bind returns arguments in driver order. It may be nil for a query with
+// no parameters, typically with P set to struct{}. destinations returns writable
+// pointers in SELECT column order. Both functions may be called concurrently
+// when the query is reused by multiple goroutines.
+func NewQuery[P, R any](statement string, bind func(P) []any, destinations func(*R) []any) Query[P, R] {
+	return Query[P, R]{command: NewCommand(statement, bind), destinations: destinations}
+}
+
+func (q Query[P, R]) validate() error {
+	if q.command.statement == "" {
+		return errMissingStatement
+	}
+	if q.destinations == nil {
+		return errors.New("typesql: missing query destinations")
+	}
+	return nil
+}
+
+// Command is a statement that binds parameters of type P and returns a sql.Result.
+// Construct it with NewCommand.
+type Command[P any] struct {
+	statement string
+	bind      func(P) []any
+}
+
+// NewCommand defines a native SQL statement and its parameters for a command with no result rows.
+// bind returns arguments in driver order. It may be nil for a command with
+// no parameters, typically with P set to struct{}. It may be called concurrently
+// when the command is reused by multiple goroutines.
+func NewCommand[P any](statement string, bind func(P) []any) Command[P] {
+	return Command[P]{statement: statement, bind: bind}
+}
+
+func (cmd Command[P]) arguments(params P) []any {
+	if cmd.bind == nil {
+		return nil
+	}
+	return cmd.bind(params)
+}
+
+// One returns the first row or sql.ErrNoRows if the result is empty.
+func (c *Client) One[P, R any](ctx context.Context, query Query[P, R], params P) (R, error) {
+	var result R
+	if err := query.validate(); err != nil {
+		return result, err
+	}
+	destinations := query.destinations(&result)
+	if err := c.db.QueryRowContext(ctx, query.command.statement, query.command.arguments(params)...).Scan(destinations...); err != nil {
+		var zero R
+		return zero, err
+	}
+	return result, nil
+}
+
+// Many returns all rows in the first result set. It returns a nil slice when
+// there are no rows or when an error occurs.
+func (c *Client) Many[P, R any](ctx context.Context, query Query[P, R], params P) ([]R, error) {
+	if err := query.validate(); err != nil {
+		return nil, err
+	}
+	rows, err := c.db.QueryContext(ctx, query.command.statement, query.command.arguments(params)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []R
+	for rows.Next() {
+		var result R
+		if err := rows.Scan(query.destinations(&result)...); err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// Exec runs a command and returns the driver's sql.Result.
+func (c *Client) Exec[P any](ctx context.Context, cmd Command[P], params P) (sql.Result, error) {
+	if cmd.statement == "" {
+		return nil, errMissingStatement
+	}
+	return c.db.ExecContext(ctx, cmd.statement, cmd.arguments(params)...)
+}
