@@ -33,11 +33,11 @@ func (*Client) With(db DBTX) *Client {
 }
 
 // Query is a statement that binds parameters of type P and returns rows of type R.
-// Construct it with NewQuery or NewQueryFunc.
+// Construct it with NewQuery, NewQueryFunc, or NewQueryWithRowMapping.
 type Query[P, R any] struct {
-	command      Command[P]
-	build        func(P) (string, []any)
-	destinations func(*R) []any
+	command Command[P]
+	build   func(P) (string, []any)
+	mapRow  func(*R) ([]any, func())
 }
 
 // NewQuery defines a native SQL statement, its parameters, and its scan destinations.
@@ -46,7 +46,7 @@ type Query[P, R any] struct {
 // pointers in SELECT column order. Both functions may be called concurrently
 // when the query is reused by multiple goroutines.
 func NewQuery[P, R any](statement string, bind func(P) []any, destinations func(*R) []any) Query[P, R] {
-	return Query[P, R]{command: NewCommand(statement, bind), destinations: destinations}
+	return Query[P, R]{command: NewCommand(statement, bind), mapRow: scanDestinations(destinations)}
 }
 
 // NewQueryFunc defines a query whose SQL and arguments depend on its parameters.
@@ -54,14 +54,29 @@ func NewQuery[P, R any](statement string, bind func(P) []any, destinations func(
 // destinations returns writable pointers in SELECT column order. Both functions
 // may be called concurrently when the query is reused by multiple goroutines.
 func NewQueryFunc[P, R any](build func(P) (string, []any), destinations func(*R) []any) Query[P, R] {
-	return Query[P, R]{build: build, destinations: destinations}
+	return NewQueryWithRowMapping(build, scanDestinations(destinations))
+}
+
+// NewQueryWithRowMapping defines a query whose row mapping returns scan
+// destinations and an optional function to finish filling the row. The client
+// runs that function after a successful scan. Build and mapRow may be called
+// concurrently when multiple goroutines execute the query.
+func NewQueryWithRowMapping[P, R any](build func(P) (string, []any), mapRow func(*R) ([]any, func())) Query[P, R] {
+	return Query[P, R]{build: build, mapRow: mapRow}
+}
+
+func scanDestinations[R any](destinations func(*R) []any) func(*R) ([]any, func()) {
+	if destinations == nil {
+		return nil
+	}
+	return func(row *R) ([]any, func()) { return destinations(row), nil }
 }
 
 func (q Query[P, R]) validate() error {
 	if q.build == nil && q.command.statement == "" {
 		return errMissingStatement
 	}
-	if q.destinations == nil {
+	if q.mapRow == nil {
 		return errors.New("typesql: missing query destinations")
 	}
 	return nil
@@ -110,7 +125,7 @@ func (c *Client) One[P, R any](ctx context.Context, query Query[P, R], params P)
 	if err := query.validate(); err != nil {
 		return result, err
 	}
-	destinations := query.destinations(&result)
+	destinations, finish := query.mapRow(&result)
 	statement, args, err := query.Bind(params)
 	if err == nil {
 		err = c.db.QueryRowContext(ctx, statement, args...).Scan(destinations...)
@@ -118,6 +133,9 @@ func (c *Client) One[P, R any](ctx context.Context, query Query[P, R], params P)
 	if err != nil {
 		var zero R
 		return zero, err
+	}
+	if finish != nil {
+		finish()
 	}
 	return result, nil
 }
@@ -141,8 +159,12 @@ func (c *Client) Many[P, R any](ctx context.Context, query Query[P, R], params P
 	var results []R
 	for rows.Next() {
 		var result R
-		if err := rows.Scan(query.destinations(&result)...); err != nil {
+		destinations, finish := query.mapRow(&result)
+		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
+		}
+		if finish != nil {
+			finish()
 		}
 		results = append(results, result)
 	}

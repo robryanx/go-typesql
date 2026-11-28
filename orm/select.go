@@ -2,6 +2,7 @@ package orm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/robryanx/go-typesql"
@@ -10,7 +11,7 @@ import (
 // FieldMapping specifies a projected column and its scan destination.
 type FieldMapping[R any] struct {
 	column      columnRef
-	destination func(*R) any
+	destination func(*R) (any, func())
 }
 
 // Field maps a selected column to a field of the same Go type in the result.
@@ -22,7 +23,23 @@ func Field[R, V any](column ColumnExpression[V], destination func(*R) *V) FieldM
 	}
 	return FieldMapping[R]{
 		column:      ref,
-		destination: func(row *R) any { return destination(row) },
+		destination: func(row *R) (any, func()) { return destination(row), nil },
+	}
+}
+
+// NullableField maps a column to a setter that receives a pointer to its value.
+// The setter runs after a successful scan and receives nil for SQL NULL.
+func NullableField[R, V any](column ColumnExpression[V], set func(*R, *V)) FieldMapping[R] {
+	ref := columnReference(column)
+	if set == nil {
+		return FieldMapping[R]{column: ref}
+	}
+	return FieldMapping[R]{
+		column: ref,
+		destination: func(row *R) (any, func()) {
+			var value *V
+			return &value, func() { set(row, value) }
+		},
 	}
 }
 
@@ -61,49 +78,54 @@ func In[P, V any](column ColumnExpression[V], values func(P) []V) Predicate[P] {
 	}
 }
 
-// SelectOption configures the projection or filters of a Select query.
-type SelectOption[P, R any] func(*selectOptions[P, R])
+// FieldsOption configures the projection of a Select query.
+type FieldsOption[R any] func(tableScope) ([]FieldMapping[R], error)
 
-type selectOptions[P, R any] struct {
-	fields []FieldMapping[R]
-	where  []Predicate[P]
-}
+// WhereOption configures filters for a Select query.
+type WhereOption[P any] func(*[]Predicate[P])
 
 // Fields adds projected columns in the order supplied.
-func Fields[P, R any](fields ...FieldMapping[R]) SelectOption[P, R] {
-	return func(options *selectOptions[P, R]) {
-		options.fields = append(options.fields, fields...)
+func Fields[R any](fields ...FieldMapping[R]) FieldsOption[R] {
+	return func(tableScope) ([]FieldMapping[R], error) {
+		return slices.Clone(fields), nil
 	}
 }
 
 // Where adds filters combined with AND in the order supplied.
-func Where[R, P any](predicates ...Predicate[P]) SelectOption[P, R] {
-	return func(options *selectOptions[P, R]) {
-		options.where = append(options.where, predicates...)
+func Where[P any](predicates ...Predicate[P]) WhereOption[P] {
+	return func(filters *[]Predicate[P]) {
+		*filters = append(*filters, predicates...)
 	}
 }
 
 // Select builds a reusable typed query. Include each table at most once and
-// supply at least one field via Fields. Field and parameter mappings may run
+// supply at least one field via Fields or FieldsFor. Field and parameter mappings may run
 // concurrently when multiple goroutines execute the query.
-func Select[P, R any](from FromClause, options ...SelectOption[P, R]) (typesql.Query[P, R], error) {
+func Select[P, R any](from FromClause, projection FieldsOption[R], filters ...WhereOption[P]) (typesql.Query[P, R], error) {
 	var zero typesql.Query[P, R]
-	var config selectOptions[P, R]
-	for _, option := range options {
-		if option == nil {
-			return zero, fmt.Errorf("orm: nil select option")
-		}
-		option(&config)
-	}
-	if len(config.fields) == 0 {
+	if projection == nil {
 		return zero, fmt.Errorf("orm: select requires at least one field mapping")
+	}
+	var predicates []Predicate[P]
+	for _, option := range filters {
+		if option == nil {
+			return zero, fmt.Errorf("orm: nil where option")
+		}
+		option(&predicates)
 	}
 	fromSQL, scope, err := from.compile()
 	if err != nil {
 		return zero, err
 	}
-	columns := make([]string, len(config.fields))
-	for i, field := range config.fields {
+	fields, err := projection(scope)
+	if err != nil {
+		return zero, err
+	}
+	if len(fields) == 0 {
+		return zero, fmt.Errorf("orm: select requires at least one field mapping")
+	}
+	columns := make([]string, len(fields))
+	for i, field := range fields {
 		if field.destination == nil {
 			return zero, fmt.Errorf("orm: select field %d requires a scan destination", i+1)
 		}
@@ -113,18 +135,8 @@ func Select[P, R any](from FromClause, options ...SelectOption[P, R]) (typesql.Q
 		}
 	}
 	statement := "SELECT " + strings.Join(columns, ", ") + fromSQL
-	destinations := func(row *R) []any {
-		values := make([]any, len(config.fields))
-		for i, field := range config.fields {
-			values[i] = field.destination(row)
-		}
-		return values
-	}
-	if len(config.where) == 0 {
-		return typesql.NewQuery[P](statement, nil, destinations), nil
-	}
-	whereColumns := make([]string, len(config.where))
-	for i, predicate := range config.where {
+	whereColumns := make([]string, len(predicates))
+	for i, predicate := range predicates {
 		if predicate.bind == nil {
 			return zero, fmt.Errorf("orm: where condition %d requires a parameter mapping", i+1)
 		}
@@ -134,12 +146,34 @@ func Select[P, R any](from FromClause, options ...SelectOption[P, R]) (typesql.Q
 		}
 	}
 	dialect := scope.dialect
-	return typesql.NewQueryFunc(func(params P) (string, []any) {
-		conditions := make([]string, len(config.where))
+	build := func(params P) (string, []any) {
+		if len(predicates) == 0 {
+			return statement, nil
+		}
+		conditions := make([]string, len(predicates))
 		var args []any
-		for i, predicate := range config.where {
+		for i, predicate := range predicates {
 			conditions[i], args = predicate.bind(dialect, whereColumns[i], params, args)
 		}
 		return statement + " WHERE " + strings.Join(conditions, " AND "), args
-	}, destinations), nil
+	}
+	return typesql.NewQueryWithRowMapping(build, func(row *R) ([]any, func()) {
+		values := make([]any, len(fields))
+		var setters []func()
+		for i, field := range fields {
+			destination, set := field.destination(row)
+			values[i] = destination
+			if set != nil {
+				setters = append(setters, set)
+			}
+		}
+		if len(setters) == 0 {
+			return values, nil
+		}
+		return values, func() {
+			for _, set := range setters {
+				set()
+			}
+		}
+	}), nil
 }

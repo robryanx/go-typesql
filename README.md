@@ -127,12 +127,12 @@ Run these with `queries.Many` or `queries.One`. Each handle uses the Go type of 
 
 ### Join tables and map results
 
-Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and the `orm.Fields` and `orm.Where` options. Pass column handles directly. The ORM qualifies them with their table names. Include each table once per query. For a self-join, write the SQL with `typesql.NewQuery`.
+Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and `orm.FieldsFor` to map a result struct by its `db` tags. Pass column handles directly to join conditions and filters. The ORM qualifies columns with their table names. Include each table once per query. For a self-join, write the SQL with `typesql.NewQuery`.
 
 ```go
 type UserOrder struct {
-    Email   string
-    OrderID *int64
+    Email   string `db:"users.email"`
+    OrderID *int64 `db:"orders.id"`
 }
 
 type OrderFilter struct {
@@ -145,11 +145,8 @@ userOrders := orm.Must(orm.Select(
     orm.From(users.ID.Table(),
         orm.LeftJoin(orders.ID.Table(), orm.OnEqual(users.ID, orders.UserID)),
     ),
-    orm.Fields[OrderFilter](
-        orm.Field(users.Email, func(row *UserOrder) *string { return &row.Email }),
-        orm.Field(orm.Nullable(orders.ID), func(row *UserOrder) **int64 { return &row.OrderID }),
-    ),
-    orm.Where[UserOrder](
+    orm.FieldsFor[UserOrder](),
+    orm.Where(
         orm.In(users.ID, func(filter OrderFilter) []int64 { return filter.UserIDs }),
     ),
 ))
@@ -157,9 +154,11 @@ userOrders := orm.Must(orm.Select(
 rows, err := queries.Many(ctx, userOrders, OrderFilter{UserIDs: []int64{42, 73}})
 ```
 
-`Fields` controls the column order and scan destinations. `Nullable` maps a non-nullable column from the right side of a left join to a pointer field, which is nil when there is no match. An already nullable column can map directly to a pointer field. `OnEqual` takes columns with the same Go value type. Use `Nullable` on the non-nullable reference to compare it with a nullable foreign key.
+`FieldsFor` selects tagged fields in declaration order. A tag can use `column` when the name is unique, `table.column`, or `schema.table.column`. `Select` checks tag names and Go field types when building the query. A scalar such as an order ID from the right side of a left join uses a pointer field, which is nil when the join has no match.
 
-`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. For an unfiltered query, omit `Where` and use `orm.Fields[struct{}]`. For a single-table projection, pass the table to `orm.From` by itself.
+For explicit mappings, use `Fields` with `Field` or `NullableField`. A `NullableField` setter receives `nil` for SQL `NULL` and runs after a successful row scan. `OnEqual` takes columns with the same Go value type. Use `Nullable` on a non-nullable reference to compare it with a nullable foreign key.
+
+`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. `Select` gets the result type from `FieldsFor` or `Fields` and the parameter type from `Where`. For an unfiltered query, use `orm.Select[struct{}]`. For a single-table projection, pass the table to `orm.From` by itself.
 
 ## Test queries without a database server
 

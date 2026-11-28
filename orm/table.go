@@ -15,13 +15,15 @@ import (
 type Table[R any] struct {
 	selectSQL string
 	name      tableName
-	columns   []column
 }
 
 type tableName struct {
-	qualified string
-	dialect   typesql.Dialect
-	model     reflect.Type
+	qualified   string
+	unqualified string
+	tagName     string
+	dialect     typesql.Dialect
+	model       reflect.Type
+	columns     []column
 }
 
 // TableSource is a table created with NewTable or obtained from a column handle.
@@ -58,6 +60,7 @@ func (name tableName) key() string {
 
 type column struct {
 	index  int
+	name   string
 	quoted string
 }
 
@@ -102,7 +105,7 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 		}
 		seen[name] = true
 		quoted := quoteIdentifier(dialect, name)
-		columns = append(columns, column{index: i, quoted: quoted})
+		columns = append(columns, column{index: i, name: name, quoted: quoted})
 		names = append(names, quoted)
 	}
 	if len(columns) == 0 {
@@ -112,8 +115,14 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 	qualifiedName := strings.Join(qualified, ".")
 	return &Table[R]{
 		selectSQL: "SELECT " + strings.Join(names, ", ") + " FROM " + qualifiedName,
-		name:      tableName{qualified: qualifiedName, dialect: dialect, model: row},
-		columns:   columns,
+		name: tableName{
+			qualified:   qualifiedName,
+			unqualified: name[len(name)-1],
+			tagName:     strings.Join(name, "."),
+			dialect:     dialect,
+			model:       row,
+			columns:     columns,
+		},
 	}, nil
 }
 
@@ -175,7 +184,7 @@ func (t *Table[R]) column[V any](field func(*R) *V, operation string) (Column[R,
 	var sample R
 	selected := field(&sample)
 	value := reflect.ValueOf(&sample).Elem()
-	for _, col := range t.columns {
+	for _, col := range t.name.columns {
 		candidate, ok := value.Field(col.index).Addr().Interface().(*V)
 		if ok && candidate == selected {
 			return Column[R, V]{table: t, quoted: col.quoted}, nil
@@ -192,8 +201,8 @@ func (t *Table[R]) Query[P any](statement string, bind func(P) []any) typesql.Qu
 
 func (t *Table[R]) destinations(row *R) []any {
 	value := reflect.ValueOf(row).Elem()
-	destinations := make([]any, 0, len(t.columns))
-	for _, col := range t.columns {
+	destinations := make([]any, 0, len(t.name.columns))
+	for _, col := range t.name.columns {
 		destinations = append(destinations, value.Field(col.index).Addr().Interface())
 	}
 	return destinations

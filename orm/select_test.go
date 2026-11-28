@@ -62,13 +62,15 @@ func TestSelectJoins(t *testing.T) {
 					orm.LeftJoin(orderID.Table(), orm.OnEqual(orm.Nullable(id), orderCustomerID)),
 					orm.InnerJoin(managers, orm.OnEqual(managerID, managerKey)),
 				),
-				orm.Fields[filter](orm.Field(email, func(row *result) *string { return &row.email })),
-				orm.Fields[filter](orm.Field(orm.Nullable(orderID), func(row *result) **int64 { return &row.orderID })),
-				orm.Where[result](
+				orm.Fields(
+					orm.Field(email, func(row *result) *string { return &row.email }),
+					orm.NullableField(orderID, func(row *result, id *int64) { row.orderID = id }),
+				),
+				orm.Where(
 					orm.Equal(email, func(f filter) string { return f.email }),
 					orm.In(id, func(f filter) []int64 { return f.ids }),
 				),
-				orm.Where[result](orm.Equal(managerKey, func(f filter) int64 { return f.managerID })),
+				orm.Where(orm.Equal(managerKey, func(f filter) int64 { return f.managerID })),
 			)
 			require.NoError(t, err)
 			base := "SELECT `sales`.`customers`.`email`, `orders`.`id` FROM `sales`.`customers`" +
@@ -97,6 +99,36 @@ func TestSelectJoins(t *testing.T) {
 	}
 }
 
+func TestSelectNullableFieldRunsAfterScan(t *testing.T) {
+	type result struct {
+		id    *int64
+		email string
+	}
+	customers := orm.Must(orm.NewTable[customer](typesql.SQLite, "customers"))
+	id := orm.Must(customers.Column(func(row *customer) *int64 { return &row.ID }))
+	email := orm.Must(customers.Column(func(row *customer) *string { return &row.Email }))
+	var mappedEmails []string
+	query, err := orm.Select[struct{}](orm.From(customers), orm.Fields(
+		orm.NullableField(id, func(row *result, value *int64) {
+			row.id = value
+			mappedEmails = append(mappedEmails, row.email)
+		}),
+		orm.Field(email, func(row *result) *string { return &row.email }),
+	))
+	require.NoError(t, err)
+	database := typesqltest.New(t)
+	database.ExpectTypedQuery(query, struct{}{}).ReturnsRows([]string{"id", "email"}, []any{nil, "a@example.org"})
+	database.ExpectTypedQuery(query, struct{}{}).ReturnsRows([]string{"id", "email"}, []any{42, nil})
+	queries := typesql.New(database.DB())
+
+	row, err := queries.One(t.Context(), query, struct{}{})
+	require.NoError(t, err)
+	assert.Equal(t, result{email: "a@example.org"}, row)
+	_, err = queries.One(t.Context(), query, struct{}{})
+	require.Error(t, err)
+	assert.Equal(t, []string{"a@example.org"}, mappedEmails)
+}
+
 func TestSelectValidatesTables(t *testing.T) {
 	customers := orm.Must(orm.NewTable[customer](typesql.SQLite, "customers"))
 	orders := orm.Must(orm.NewTable[order](typesql.SQLite, "orders"))
@@ -105,7 +137,7 @@ func TestSelectValidatesTables(t *testing.T) {
 	otherDialect := orm.Must(orm.NewTable[order](typesql.MySQL, "orders"))
 	id := orm.Must(customers.Column(func(row *customer) *int64 { return &row.ID }))
 	missingID := orm.Must(missing.Column(func(row *manager) *int64 { return &row.ID }))
-	fields := orm.Fields[struct{}](orm.Field(id, func(row *int64) *int64 { return row }))
+	fields := orm.Fields(orm.Field(id, func(row *int64) *int64 { return row }))
 	for _, tc := range []struct {
 		name string
 		from orm.FromClause
@@ -118,7 +150,7 @@ func TestSelectValidatesTables(t *testing.T) {
 		{"out of scope", orm.From(customers, orm.LeftJoin(orders, orm.OnEqual(id, missingID))), "outside the current scope"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := orm.Select(tc.from, fields)
+			_, err := orm.Select[struct{}](tc.from, fields)
 			assert.ErrorContains(t, err, tc.want)
 		})
 	}

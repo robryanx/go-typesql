@@ -25,6 +25,8 @@ type Join struct {
 	on    []JoinCondition
 }
 
+const leftJoin = "LEFT JOIN"
+
 // InnerJoin adds rows that match all of the supplied conditions.
 func InnerJoin(table TableSource, on ...JoinCondition) Join {
 	return Join{kind: "INNER JOIN", table: sourceTable(table), on: slices.Clone(on)}
@@ -32,7 +34,7 @@ func InnerJoin(table TableSource, on ...JoinCondition) Join {
 
 // LeftJoin preserves rows on the left when the right side has no match.
 func LeftJoin(table TableSource, on ...JoinCondition) Join {
-	return Join{kind: "LEFT JOIN", table: sourceTable(table), on: slices.Clone(on)}
+	return Join{kind: leftJoin, table: sourceTable(table), on: slices.Clone(on)}
 }
 
 // FromClause describes the tables in a SELECT statement.
@@ -48,10 +50,15 @@ func From(base TableSource, joins ...Join) FromClause {
 
 type tableScope struct {
 	dialect typesql.Dialect
-	tables  map[string]tableName
+	tables  map[string]scopedTable
 }
 
-func (s tableScope) add(table tableName) error {
+type scopedTable struct {
+	name     tableName
+	nullable bool
+}
+
+func (s tableScope) add(table tableName, nullable bool) error {
 	if table.qualified == "" {
 		return fmt.Errorf("orm: missing table")
 	}
@@ -62,7 +69,7 @@ func (s tableScope) add(table tableName) error {
 	if _, exists := s.tables[key]; exists {
 		return fmt.Errorf("orm: table %s appears more than once", table.qualified)
 	}
-	s.tables[key] = table
+	s.tables[key] = scopedTable{name: table, nullable: nullable}
 	return nil
 }
 
@@ -71,15 +78,15 @@ func (s tableScope) resolve(column columnRef) (string, error) {
 		return "", fmt.Errorf("orm: missing column")
 	}
 	table, exists := s.tables[column.table.key()]
-	if !exists || table.model != column.table.model || table.dialect != column.table.dialect {
+	if !exists || table.name.model != column.table.model || table.name.dialect != column.table.dialect {
 		return "", fmt.Errorf("orm: column %s.%s refers to a table outside the current scope", column.table.qualified, column.quoted)
 	}
-	return table.qualified + "." + column.quoted, nil
+	return table.name.qualified + "." + column.quoted, nil
 }
 
 func (from FromClause) compile() (string, tableScope, error) {
-	scope := tableScope{dialect: from.base.dialect, tables: make(map[string]tableName, 1+len(from.joins))}
-	if err := scope.add(from.base); err != nil {
+	scope := tableScope{dialect: from.base.dialect, tables: make(map[string]scopedTable, 1+len(from.joins))}
+	if err := scope.add(from.base, false); err != nil {
 		return "", scope, err
 	}
 	var sql strings.Builder
@@ -93,7 +100,7 @@ func (from FromClause) compile() (string, tableScope, error) {
 }
 
 func (join Join) appendSQL(sql *strings.Builder, scope tableScope) error {
-	if err := scope.add(join.table); err != nil {
+	if err := scope.add(join.table, join.kind == leftJoin); err != nil {
 		return err
 	}
 	if len(join.on) == 0 {

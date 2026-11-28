@@ -12,15 +12,15 @@
 | --- | --- |
 | `query.go` | Typed queries and commands, parameter binding, and row scanning through `database/sql`. |
 | `dialect.go` | Shared SQLite, PostgreSQL, and MySQL dialect values. |
-| `orm/` | `db` tag mapping, typed column handles, and SELECT construction. `join.go` resolves table and column references and builds join conditions. `select.go` handles projection and filter options. |
+| `orm/` | Typed column handles and SELECT construction. `join.go` resolves sources and join conditions. `projection.go` validates tagged result structs. `select.go` compiles projection and filter options. |
 | `modelgen/` | Catalog queries, database-to-Go type mapping, and source generation for models and optional column handles. |
 | `typesqltest/` | Ordered SQL and argument expectations on a mock `*sql.DB` for tests. |
 
 ## Working on queries
 
 - Handwritten queries use driver-native SQL. ORM-generated queries quote identifiers and use the dialect's placeholders. Keep values in bound arguments.
-- `orm.Select` returns an ordinary `typesql.Query`. `Fields` determines both the SELECT column order and the order of scan destinations. `Where` binds values in predicate order, including when an `In` list is empty.
-- Include each table once in an ORM query. The builder takes column handles directly and qualifies columns with their table names. A projected value from the right side of a left join can be NULL even when the table's column is non-nullable. Use `orm.Nullable` to map that value to a pointer field.
+- `orm.Select` returns an ordinary `typesql.Query`. `FieldsFor` maps a result struct by `db` tags and checks names and types when building the query. `Fields` supplies explicit mappings. `Where` binds values in predicate order, including when an `In` list is empty. Use `Select[struct{}]` for an unfiltered query.
+- Include each table once in an ORM query. The builder takes column handles directly and qualifies columns with their table names. `NullableField` passes a pointer to its setter after a successful scan. A NULL column value produces a nil pointer.
 - Keep generated code formatted and check that it still uses the public model and ORM APIs. `modelgen.Generate` returns source bytes. Its caller writes the generated file.
 
 ## Testing SQL changes
