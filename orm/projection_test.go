@@ -18,14 +18,15 @@ func TestSelectTaggedProjection(t *testing.T) {
 		OrderCustomerID *int64 `db:"orders.customer_id"`
 		Ignored         string
 	}
+	type customerFilter struct {
+		ID int64 `db:"sales.customers.id"`
+	}
 	customers := orm.Must(orm.NewTable[customer](typesql.PostgreSQL, "sales", "customers"))
 	orders := orm.Must(orm.NewTable[order](typesql.PostgreSQL, "orders"))
 	id := orm.Must(customers.Column(func(row *customer) *int64 { return &row.ID }))
 	orderCustomer := orm.Must(orders.Column(func(row *order) **int64 { return &row.CustomerID }))
 	from := orm.From(customers, orm.LeftJoin(orders, orm.OnEqual(orm.Nullable(id), orderCustomer)))
-	query, err := orm.Select(from, orm.FieldsFor[customerOrder](), orm.Where(
-		orm.Equal(id, func(id int64) int64 { return id }),
-	))
+	query, err := orm.Select(from, orm.FieldsFor[customerOrder](), orm.WhereFor[customerFilter]())
 	require.NoError(t, err)
 
 	database := typesqltest.New(t)
@@ -36,7 +37,7 @@ func TestSelectTaggedProjection(t *testing.T) {
 		[]any{"a@example.org", 23, 42, 42},
 		[]any{"a@example.org", nil, 42, nil},
 	)
-	rows, err := typesql.New(database.DB()).Many(t.Context(), query, int64(42))
+	rows, err := typesql.New(database.DB()).Many(t.Context(), query, customerFilter{ID: 42})
 	require.NoError(t, err)
 	orderID, customerID := int64(23), int64(42)
 	assert.Equal(t, []customerOrder{

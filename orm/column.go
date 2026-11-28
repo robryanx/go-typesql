@@ -67,14 +67,18 @@ func (c Column[R, V]) In() typesql.Query[[]V, R] {
 }
 
 func bindIn[V any](dialect typesql.Dialect, column string, args []any, values []V) (string, []any) {
-	if len(values) == 0 {
+	return bindInValues(dialect, column, args, len(values), func(i int) any { return values[i] })
+}
+
+func bindInValues(dialect typesql.Dialect, column string, args []any, count int, value func(int) any) (string, []any) {
+	if count == 0 {
 		return "1 = 0", args
 	}
-	placeholders := make([]string, len(values))
-	args = slices.Grow(args, len(values))
-	for i, value := range values {
+	placeholders := make([]string, count)
+	args = slices.Grow(args, count)
+	for i := range count {
 		placeholders[i] = placeholder(dialect, len(args)+1)
-		args = append(args, value)
+		args = append(args, value(i))
 	}
 	return column + " IN (" + strings.Join(placeholders, ", ") + ")", args
 }

@@ -127,7 +127,7 @@ Run these with `queries.Many` or `queries.One`. Each handle uses the Go type of 
 
 ### Join tables and map results
 
-Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and `orm.FieldsFor` to map a result struct by its `db` tags. Pass column handles directly to join conditions and filters. The ORM qualifies columns with their table names. Include each table once per query. For a self-join, write the SQL with `typesql.NewQuery`.
+Use `orm.Select` with `orm.From`, `orm.InnerJoin` or `orm.LeftJoin`, and `orm.FieldsFor` and `orm.WhereFor` to map results and parameters by their `db` tags. Use column handles in join conditions. The ORM qualifies columns with their table names. Include each table once per query. For a self-join, write the SQL with `typesql.NewQuery`.
 
 ```go
 type UserOrder struct {
@@ -136,7 +136,7 @@ type UserOrder struct {
 }
 
 type OrderFilter struct {
-    UserIDs []int64
+    UserIDs []int64 `db:"users.id,in"`
 }
 
 users, orders := NewUserColumns(), NewOrderColumns()
@@ -146,9 +146,7 @@ userOrders := orm.Must(orm.Select(
         orm.LeftJoin(orders.ID.Table(), orm.OnEqual(users.ID, orders.UserID)),
     ),
     orm.FieldsFor[UserOrder](),
-    orm.Where(
-        orm.In(users.ID, func(filter OrderFilter) []int64 { return filter.UserIDs }),
-    ),
+    orm.WhereFor[OrderFilter](),
 ))
 
 rows, err := queries.Many(ctx, userOrders, OrderFilter{UserIDs: []int64{42, 73}})
@@ -158,7 +156,9 @@ rows, err := queries.Many(ctx, userOrders, OrderFilter{UserIDs: []int64{42, 73}}
 
 For explicit mappings, use `Fields` with `Field` or `NullableField`. A `NullableField` setter receives `nil` for SQL `NULL` and runs after a successful row scan. `OnEqual` takes columns with the same Go value type. Use `Nullable` on a non-nullable reference to compare it with a nullable foreign key.
 
-`Where` combines `Equal` and `In` predicates with `AND` and binds values from the query parameter in predicate order. An empty `In` slice matches no rows. `Select` gets the result type from `FieldsFor` or `Fields` and the parameter type from `Where`. For an unfiltered query, use `orm.Select[struct{}]`. For a single-table projection, pass the table to `orm.From` by itself.
+`WhereFor` uses the same column names as `FieldsFor`. A plain tag such as `db:"users.email"` binds an equality filter. Add `,in` to bind a slice of values. An empty or nil slice matches no rows. `Select` checks parameter field types when building the query and combines filters with `AND` in declaration order.
+
+For explicit parameter mappings, use `Where` with `Equal` or `In`. For an unfiltered query, use `orm.Select[struct{}]`. For a single-table projection, pass the table to `orm.From` by itself.
 
 ## Test queries without a database server
 

@@ -58,9 +58,13 @@ func Equal[P, V any](column ColumnExpression[V], value func(P) V) Predicate[P] {
 	return Predicate[P]{
 		column: ref,
 		bind: func(dialect typesql.Dialect, name string, params P, args []any) (string, []any) {
-			return name + " = " + placeholder(dialect, len(args)+1), append(args, value(params))
+			return bindEqual(dialect, name, args, value(params))
 		},
 	}
+}
+
+func bindEqual(dialect typesql.Dialect, column string, args []any, value any) (string, []any) {
+	return column + " = " + placeholder(dialect, len(args)+1), append(args, value)
 }
 
 // In matches a column against bound values drawn from the query parameters.
@@ -82,7 +86,7 @@ func In[P, V any](column ColumnExpression[V], values func(P) []V) Predicate[P] {
 type FieldsOption[R any] func(tableScope) ([]FieldMapping[R], error)
 
 // WhereOption configures filters for a Select query.
-type WhereOption[P any] func(*[]Predicate[P])
+type WhereOption[P any] func(tableScope) ([]Predicate[P], error)
 
 // Fields adds projected columns in the order supplied.
 func Fields[R any](fields ...FieldMapping[R]) FieldsOption[R] {
@@ -93,25 +97,18 @@ func Fields[R any](fields ...FieldMapping[R]) FieldsOption[R] {
 
 // Where adds filters combined with AND in the order supplied.
 func Where[P any](predicates ...Predicate[P]) WhereOption[P] {
-	return func(filters *[]Predicate[P]) {
-		*filters = append(*filters, predicates...)
+	return func(tableScope) ([]Predicate[P], error) {
+		return predicates, nil
 	}
 }
 
 // Select builds a reusable typed query. Include each table at most once and
-// supply at least one field via Fields or FieldsFor. Field and parameter mappings may run
-// concurrently when multiple goroutines execute the query.
+// supply at least one field via Fields or FieldsFor. Field and parameter
+// mappings may run concurrently when multiple goroutines execute the query.
 func Select[P, R any](from FromClause, projection FieldsOption[R], filters ...WhereOption[P]) (typesql.Query[P, R], error) {
 	var zero typesql.Query[P, R]
 	if projection == nil {
 		return zero, fmt.Errorf("orm: select requires at least one field mapping")
-	}
-	var predicates []Predicate[P]
-	for _, option := range filters {
-		if option == nil {
-			return zero, fmt.Errorf("orm: nil where option")
-		}
-		option(&predicates)
 	}
 	fromSQL, scope, err := from.compile()
 	if err != nil {
@@ -135,6 +132,17 @@ func Select[P, R any](from FromClause, projection FieldsOption[R], filters ...Wh
 		}
 	}
 	statement := "SELECT " + strings.Join(columns, ", ") + fromSQL
+	var predicates []Predicate[P]
+	for _, option := range filters {
+		if option == nil {
+			return zero, fmt.Errorf("orm: nil where option")
+		}
+		resolved, err := option(scope)
+		if err != nil {
+			return zero, err
+		}
+		predicates = append(predicates, resolved...)
+	}
 	whereColumns := make([]string, len(predicates))
 	for i, predicate := range predicates {
 		if predicate.bind == nil {

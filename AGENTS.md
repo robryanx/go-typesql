@@ -12,14 +12,14 @@
 | --- | --- |
 | `query.go` | Typed queries and commands, parameter binding, and row scanning through `database/sql`. |
 | `dialect.go` | Shared SQLite, PostgreSQL, and MySQL dialect values. |
-| `orm/` | Typed column handles and SELECT construction. `join.go` resolves sources and join conditions. `projection.go` validates tagged result structs. `select.go` compiles projection and filter options. |
+| `orm/` | Typed column handles and SELECT construction. `join.go` resolves sources and join conditions. `projection.go` and `filter.go` validate tagged result and parameter structs. `select.go` compiles projection and filter options. |
 | `modelgen/` | Catalog queries, database-to-Go type mapping, and source generation for models and optional column handles. |
 | `typesqltest/` | Ordered SQL and argument expectations on a mock `*sql.DB` for tests. |
 
 ## Working on queries
 
 - Handwritten queries use driver-native SQL. ORM-generated queries quote identifiers and use the dialect's placeholders. Keep values in bound arguments.
-- `orm.Select` returns an ordinary `typesql.Query`. `FieldsFor` maps a result struct by `db` tags and checks names and types when building the query. `Fields` supplies explicit mappings. `Where` binds values in predicate order, including when an `In` list is empty. Use `Select[struct{}]` for an unfiltered query.
+- `orm.Select` returns an ordinary `typesql.Query`. `FieldsFor` and `WhereFor` use `db` tags and check names and types when building the query. `Fields` and `Where` supply explicit mappings. Filters bind values in predicate order, including when an `In` list is empty. Use `Select[struct{}]` for an unfiltered query.
 - Include each table once in an ORM query. The builder takes column handles directly and qualifies columns with their table names. `NullableField` passes a pointer to its setter after a successful scan. A NULL column value produces a nil pointer.
 - Keep generated code formatted and check that it still uses the public model and ORM APIs. `modelgen.Generate` returns source bytes. Its caller writes the generated file.
 
