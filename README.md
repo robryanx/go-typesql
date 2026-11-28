@@ -86,7 +86,7 @@ The generator covers common scalar types. It reports unsupported PostgreSQL and 
 
 ## Build simple queries with the ORM
 
-Register a table using a generated struct or a handwritten struct with `db` tags. The ORM quotes identifiers and picks placeholders for the selected dialect. `All` and `WhereEqual` return ordinary `typesql.Query` values.
+Register a table using a generated struct or a handwritten struct with `db` tags. The ORM quotes identifiers and picks placeholders for the selected dialect. `All`, `WhereEqual`, and `WhereIn` return ordinary `typesql.Query` values.
 
 ```go
 users, err := orm.NewTable[User](typesql.SQLite, "users")
@@ -102,4 +102,25 @@ if err != nil {
 user, err := queries.One(ctx, byID, int64(42))
 ```
 
+Use `WhereIn` when the filter takes a slice of values. For fixed definitions, `orm.Must` unwraps the query and panics if the field selector is invalid. It also works with `WhereEqual` and `NewTable`.
+
+```go
+byIDs := orm.Must(users.WhereIn(func(user *User) *int64 { return &user.ID }))
+matchedUsers, err := queries.Many(ctx, byIDs, []int64{42, 73})
+```
+
+Reuse `byIDs` with different slice lengths. The query generates one placeholder per value and passes the values as bound arguments. A nil or empty slice matches no rows.
+
 Use `users.Query(sql, bind)` to reuse the ORM's scan mapping with handwritten SQL that returns every tagged column in struct order. Use `typesql.NewQuery` with your own scan mapping for other projections, joins, or aggregates.
+
+### Use generated column handles
+
+Set `ColumnHandles: true` in `modelgen.Options` and regenerate. For a model named `User`, `NewUserColumns` binds the handles to the table name, schema, and dialect supplied to the generator.
+
+```go
+users := NewUserColumns()
+byIDs := users.ID.In()
+byEmail := users.Email.Equal()
+```
+
+Run these with `queries.Many` or `queries.One`. Each handle uses the Go type of its model field, including pointer types for nullable fields. For handwritten models, use `orm.Must(table.Column(func(u *User) *int64 { return &u.ID }))` to create the same kind of handle.

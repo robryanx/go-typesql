@@ -49,8 +49,14 @@ JOIN pragma_table_list(?1) AS t ON t.schema = ?2 COLLATE NOCASE
 WHERE c.hidden <> 1
 ORDER BY c.cid`
 
+func (table Table) schema(dialect typesql.Dialect) string {
+	if table.Schema == "" && dialect == typesql.SQLite {
+		return "main"
+	}
+	return table.Schema
+}
+
 func readColumns(ctx context.Context, db Queryer, dialect typesql.Dialect, table Table) ([]column, error) {
-	schema := table.Schema
 	var statement string
 	switch dialect {
 	case typesql.PostgreSQL:
@@ -59,14 +65,11 @@ func readColumns(ctx context.Context, db Queryer, dialect typesql.Dialect, table
 		statement = mysqlColumns
 	case typesql.SQLite:
 		statement = sqliteColumns
-		if schema == "" {
-			schema = "main"
-		}
 	default:
 		return nil, fmt.Errorf("unsupported dialect %q", dialect)
 	}
 
-	rows, err := db.QueryContext(ctx, statement, table.Name, schema)
+	rows, err := db.QueryContext(ctx, statement, table.Name, table.schema(dialect))
 	if err != nil {
 		return nil, err
 	}

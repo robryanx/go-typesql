@@ -4,6 +4,7 @@ package orm
 import (
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/robryanx/go-typesql"
@@ -12,9 +13,9 @@ import (
 // Table maps the exported, db-tagged fields of R to a database table.
 // Construct it with NewTable.
 type Table[R any] struct {
-	selectSQL   string
-	placeholder string
-	columns     []column
+	selectSQL string
+	dialect   typesql.Dialect
+	columns   []column
 }
 
 type column struct {
@@ -33,13 +34,11 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 	if len(name) < 1 || len(name) > 2 {
 		return nil, fmt.Errorf("orm: expected a table name or schema and table name")
 	}
-	quote, placeholder := `"`, "?"
+	quote := `"`
 	switch dialect {
-	case typesql.SQLite:
+	case typesql.SQLite, typesql.PostgreSQL:
 	case typesql.MySQL:
 		quote = "`"
-	case typesql.PostgreSQL:
-		placeholder = "$1"
 	default:
 		return nil, fmt.Errorf("orm: unsupported dialect %q", dialect)
 	}
@@ -79,9 +78,9 @@ func NewTable[R any](dialect typesql.Dialect, name ...string) (*Table[R], error)
 	}
 
 	return &Table[R]{
-		selectSQL:   "SELECT " + strings.Join(names, ", ") + " FROM " + strings.Join(qualified, "."),
-		placeholder: placeholder,
-		columns:     columns,
+		selectSQL: "SELECT " + strings.Join(names, ", ") + " FROM " + strings.Join(qualified, "."),
+		dialect:   dialect,
+		columns:   columns,
 	}, nil
 }
 
@@ -93,9 +92,40 @@ func (t *Table[R]) All() typesql.Query[struct{}, R] {
 // WhereEqual builds a reusable query that compares a model field with a value.
 // field must return the address of a db-tagged field in the supplied model.
 func (t *Table[R]) WhereEqual[V any](field func(*R) *V) (typesql.Query[V, R], error) {
-	var zero typesql.Query[V, R]
+	col, err := t.column(field, "equality")
+	if err != nil {
+		return typesql.Query[V, R]{}, err
+	}
+	return col.Equal(), nil
+}
+
+// WhereIn builds a reusable query that matches a model field against a slice.
+// field must return the address of a db-tagged field in the supplied model.
+// A nil or empty slice matches no rows.
+func (t *Table[R]) WhereIn[V any](field func(*R) *V) (typesql.Query[[]V, R], error) {
+	col, err := t.column(field, "IN")
+	if err != nil {
+		return typesql.Query[[]V, R]{}, err
+	}
+	return col.In(), nil
+}
+
+func (t *Table[R]) placeholder(position int) string {
+	if t.dialect == typesql.PostgreSQL {
+		return "$" + strconv.Itoa(position)
+	}
+	return "?"
+}
+
+// Column resolves a db-tagged field to a typed column for reuse in queries.
+// field must return the address of the field in the supplied model.
+func (t *Table[R]) Column[V any](field func(*R) *V) (Column[R, V], error) {
+	return t.column(field, "column selection")
+}
+
+func (t *Table[R]) column[V any](field func(*R) *V, operation string) (Column[R, V], error) {
 	if field == nil || reflect.TypeFor[V]().Size() == 0 {
-		return zero, fmt.Errorf("orm: equality requires a db-tagged field with a non-zero size")
+		return Column[R, V]{}, fmt.Errorf("orm: %s requires a db-tagged field with a non-zero size", operation)
 	}
 	var sample R
 	selected := field(&sample)
@@ -103,11 +133,10 @@ func (t *Table[R]) WhereEqual[V any](field func(*R) *V) (typesql.Query[V, R], er
 	for _, col := range t.columns {
 		candidate, ok := value.Field(col.index).Addr().Interface().(*V)
 		if ok && candidate == selected {
-			statement := t.selectSQL + " WHERE " + col.quoted + " = " + t.placeholder
-			return t.Query(statement, func(value V) []any { return []any{value} }), nil
+			return Column[R, V]{table: t, quoted: col.quoted}, nil
 		}
 	}
-	return zero, fmt.Errorf("orm: equality requires a db-tagged field from %T", sample)
+	return Column[R, V]{}, fmt.Errorf("orm: %s requires a db-tagged field from %T", operation, sample)
 }
 
 // Query wraps handwritten SQL that returns the model's tagged columns in

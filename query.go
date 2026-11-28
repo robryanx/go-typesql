@@ -33,9 +33,10 @@ func (*Client) With(db DBTX) *Client {
 }
 
 // Query is a statement that binds parameters of type P and returns rows of type R.
-// Construct it with NewQuery.
+// Construct it with NewQuery or NewQueryFunc.
 type Query[P, R any] struct {
 	command      Command[P]
+	build        func(P) (string, []any)
 	destinations func(*R) []any
 }
 
@@ -48,14 +49,33 @@ func NewQuery[P, R any](statement string, bind func(P) []any, destinations func(
 	return Query[P, R]{command: NewCommand(statement, bind), destinations: destinations}
 }
 
+// NewQueryFunc defines a query whose SQL and arguments depend on its parameters.
+// build returns a native SQL statement and arguments in driver order.
+// destinations returns writable pointers in SELECT column order. Both functions
+// may be called concurrently when the query is reused by multiple goroutines.
+func NewQueryFunc[P, R any](build func(P) (string, []any), destinations func(*R) []any) Query[P, R] {
+	return Query[P, R]{build: build, destinations: destinations}
+}
+
 func (q Query[P, R]) validate() error {
-	if q.command.statement == "" {
+	if q.build == nil && q.command.statement == "" {
 		return errMissingStatement
 	}
 	if q.destinations == nil {
 		return errors.New("typesql: missing query destinations")
 	}
 	return nil
+}
+
+func (q Query[P, R]) bindSQL(params P) (string, []any, error) {
+	if q.build != nil {
+		statement, args := q.build(params)
+		if statement == "" {
+			return "", nil, errMissingStatement
+		}
+		return statement, args, nil
+	}
+	return q.command.statement, q.command.arguments(params), nil
 }
 
 // Command is a statement that binds parameters of type P and returns a sql.Result.
@@ -87,7 +107,11 @@ func (c *Client) One[P, R any](ctx context.Context, query Query[P, R], params P)
 		return result, err
 	}
 	destinations := query.destinations(&result)
-	if err := c.db.QueryRowContext(ctx, query.command.statement, query.command.arguments(params)...).Scan(destinations...); err != nil {
+	statement, args, err := query.bindSQL(params)
+	if err == nil {
+		err = c.db.QueryRowContext(ctx, statement, args...).Scan(destinations...)
+	}
+	if err != nil {
 		var zero R
 		return zero, err
 	}
@@ -100,7 +124,11 @@ func (c *Client) Many[P, R any](ctx context.Context, query Query[P, R], params P
 	if err := query.validate(); err != nil {
 		return nil, err
 	}
-	rows, err := c.db.QueryContext(ctx, query.command.statement, query.command.arguments(params)...)
+	statement, args, err := query.bindSQL(params)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
